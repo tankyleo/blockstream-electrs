@@ -9,7 +9,7 @@ use std::time::Instant;
 use bitcoin::hashes::{sha256, sha256d::Hash as Sha256dHash, Hash, HashEngine};
 use bitcoin::hex::DisplayHex;
 use error_chain::ChainedError;
-use serde_json::{from_str, Value};
+use serde_json::{from_str, from_value, Value};
 
 use electrs_macros::trace;
 
@@ -379,6 +379,22 @@ impl Connection {
         Ok(json!(txid))
     }
 
+    fn blockchain_transaction_broadcast_package(&self, params: &[Value]) -> Result<Value> {
+        let raw_txs = params.first().chain_err(|| "missing raw_txs")?.clone();
+        let raw_txs =
+            from_value::<Vec<String>>(raw_txs).chain_err(|| "raw_txs must be string array")?;
+        let verbose = bool_from_value_or(params.get(1), "verbose", false)?;
+
+        let result = if verbose {
+            self.query.submit_package_raw(raw_txs, None, None)?
+        } else {
+            let result = self.query.submit_package(raw_txs, None, None)?;
+            json!(result.to_electrum_broadcast_result())
+        };
+
+        Ok(result)
+    }
+
     fn blockchain_transaction_get(&self, params: &[Value]) -> Result<Value> {
         let tx_hash = Txid::from(hash_from_value(params.get(0)).chain_err(|| "bad tx_hash")?);
         let verbose = match params.get(1) {
@@ -457,6 +473,9 @@ impl Connection {
             "blockchain.scripthash.subscribe" => self.blockchain_scripthash_subscribe(&params),
             "blockchain.scripthash.unsubscribe" => self.blockchain_scripthash_unsubscribe(&params),
             "blockchain.transaction.broadcast" => self.blockchain_transaction_broadcast(&params),
+            "blockchain.transaction.broadcast_package" => {
+                self.blockchain_transaction_broadcast_package(&params)
+            }
             "blockchain.transaction.get" => self.blockchain_transaction_get(&params),
             "blockchain.transaction.get_merkle" => self.blockchain_transaction_get_merkle(&params),
             "blockchain.transaction.id_from_pos" => {

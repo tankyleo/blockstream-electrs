@@ -2,6 +2,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+
 use crate::chain::{Network, OutPoint, Transaction, TxOut, Txid};
 use crate::config::Config;
 use crate::daemon::{Daemon, SubmitPackageResult};
@@ -88,6 +90,17 @@ impl Query {
         maxburnamount: Option<f64>,
     ) -> Result<SubmitPackageResult> {
         self.daemon.submit_package(txhex, maxfeerate, maxburnamount)
+    }
+
+    #[trace]
+    pub fn submit_package_raw(
+        &self,
+        txhex: Vec<String>,
+        maxfeerate: Option<f64>,
+        maxburnamount: Option<f64>,
+    ) -> Result<Value> {
+        self.daemon
+            .submit_package_raw(txhex, maxfeerate, maxburnamount)
     }
 
     #[trace]

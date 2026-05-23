@@ -177,6 +177,44 @@ pub struct TxResult {
     error: Option<String>,
 }
 
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct ElectrumBroadcastPackageError {
+    txid: String,
+    error: String,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct ElectrumBroadcastPackageResult {
+    success: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    errors: Vec<ElectrumBroadcastPackageError>,
+}
+
+impl SubmitPackageResult {
+    pub fn to_electrum_broadcast_result(&self) -> ElectrumBroadcastPackageResult {
+        let mut errors = self
+            .tx_results
+            .values()
+            .filter_map(|tx_result| {
+                tx_result
+                    .error
+                    .as_ref()
+                    .map(|error| ElectrumBroadcastPackageError {
+                        txid: tx_result.txid.clone(),
+                        error: error.clone(),
+                    })
+            })
+            .collect::<Vec<_>>();
+
+        errors.sort_by(|a, b| a.txid.cmp(&b.txid));
+
+        ElectrumBroadcastPackageResult {
+            success: self.package_msg == "success" && errors.is_empty(),
+            errors,
+        }
+    }
+}
+
 pub trait CookieGetter: Send + Sync {
     fn get(&self) -> Result<Vec<u8>>;
 }
@@ -715,21 +753,40 @@ impl Daemon {
         )
     }
 
-    pub fn submit_package(
-        &self,
+    fn submit_package_params(
         txhex: Vec<String>,
         maxfeerate: Option<f64>,
         maxburnamount: Option<f64>,
-    ) -> Result<SubmitPackageResult> {
-        let params = match (maxfeerate, maxburnamount) {
+    ) -> Value {
+        match (maxfeerate, maxburnamount) {
             (Some(rate), Some(burn)) => {
                 json!([txhex, format!("{:.8}", rate), format!("{:.8}", burn)])
             }
             (Some(rate), None) => json!([txhex, format!("{:.8}", rate)]),
             (None, Some(burn)) => json!([txhex, null, format!("{:.8}", burn)]),
             (None, None) => json!([txhex]),
-        };
-        let result = self.request("submitpackage", params)?;
+        }
+    }
+
+    pub fn submit_package_raw(
+        &self,
+        txhex: Vec<String>,
+        maxfeerate: Option<f64>,
+        maxburnamount: Option<f64>,
+    ) -> Result<Value> {
+        self.request(
+            "submitpackage",
+            Self::submit_package_params(txhex, maxfeerate, maxburnamount),
+        )
+    }
+
+    pub fn submit_package(
+        &self,
+        txhex: Vec<String>,
+        maxfeerate: Option<f64>,
+        maxburnamount: Option<f64>,
+    ) -> Result<SubmitPackageResult> {
+        let result = self.submit_package_raw(txhex, maxfeerate, maxburnamount)?;
         serde_json::from_value::<SubmitPackageResult>(result)
             .chain_err(|| "invalid submitpackage reply")
     }
@@ -846,5 +903,67 @@ impl Daemon {
 
         // from BTC/kB to sat/b
         Ok(relayfee * 100_000f64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn submit_package_result(
+        package_msg: &str,
+        tx_results: Vec<(&str, &str, Option<&str>)>,
+    ) -> SubmitPackageResult {
+        SubmitPackageResult {
+            package_msg: package_msg.to_string(),
+            tx_results: tx_results
+                .into_iter()
+                .map(|(wtxid, txid, error)| {
+                    (
+                        wtxid.to_string(),
+                        TxResult {
+                            txid: txid.to_string(),
+                            other_wtxid: None,
+                            vsize: None,
+                            fees: None,
+                            error: error.map(str::to_string),
+                        },
+                    )
+                })
+                .collect(),
+            replaced_transactions: None,
+        }
+    }
+
+    #[test]
+    fn electrum_broadcast_package_result_omits_empty_errors() {
+        let result = submit_package_result("success", vec![]);
+
+        assert_eq!(
+            serde_json::to_value(result.to_electrum_broadcast_result()).unwrap(),
+            json!({"success": true})
+        );
+    }
+
+    #[test]
+    fn electrum_broadcast_package_result_includes_tx_errors() {
+        let result = submit_package_result(
+            "transaction failed",
+            vec![
+                ("wtxid-2", "bbbb", Some("second error")),
+                ("wtxid-1", "aaaa", Some("first error")),
+            ],
+        );
+
+        assert_eq!(
+            serde_json::to_value(result.to_electrum_broadcast_result()).unwrap(),
+            json!({
+                "success": false,
+                "errors": [
+                    {"txid": "aaaa", "error": "first error"},
+                    {"txid": "bbbb", "error": "second error"}
+                ]
+            })
+        );
     }
 }
